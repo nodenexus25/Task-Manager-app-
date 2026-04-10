@@ -1,18 +1,39 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
 
-const dataDir = path.join(process.cwd(), "data");
-const dataFilePath = path.join(dataDir, "tasks.json");
+let dataDir = process.env.TASKS_DATA_DIR || path.join(process.cwd(), "data");
+let persistent = true;
+
+function dataFilePath() {
+  return path.join(dataDir, "tasks.json");
+}
 
 let tasksCache = null;
 
 async function ensureLoaded() {
   if (tasksCache) return;
 
-  await fs.mkdir(dataDir, { recursive: true });
+  try {
+    await fs.mkdir(dataDir, { recursive: true });
+  } catch (err) {
+    if (err?.code === "EROFS" || err?.code === "EPERM") {
+      try {
+        dataDir = path.join(os.tmpdir(), "task-manager-data");
+        await fs.mkdir(dataDir, { recursive: true });
+        console.warn(`Falling back to temporary dir: ${dataDir}`);
+      } catch {
+        persistent = false;
+        tasksCache = [];
+        return;
+      }
+    } else {
+      throw err;
+    }
+  }
 
   try {
-    const raw = await fs.readFile(dataFilePath, "utf8");
+    const raw = await fs.readFile(dataFilePath(), "utf8");
     const parsed = JSON.parse(raw);
     tasksCache = Array.isArray(parsed) ? parsed : [];
   } catch (err) {
@@ -21,12 +42,27 @@ async function ensureLoaded() {
       await persist();
       return;
     }
+    if (err?.code === "EROFS" || err?.code === "EPERM") {
+      persistent = false;
+      tasksCache = [];
+      return;
+    }
     throw err;
   }
 }
 
 async function persist() {
-  await fs.writeFile(dataFilePath, JSON.stringify(tasksCache, null, 2) + "\n", "utf8");
+  if (!persistent) return;
+  try {
+    await fs.writeFile(dataFilePath(), JSON.stringify(tasksCache, null, 2) + "\n", "utf8");
+  } catch (err) {
+    if (err?.code === "EROFS" || err?.code === "EPERM") {
+      persistent = false;
+      console.warn("File system is read-only. Continuing with in-memory storage.");
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function getAllTasks() {
@@ -61,4 +97,3 @@ export async function deleteTask(id) {
   await persist();
   return true;
 }
-
